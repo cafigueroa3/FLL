@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef, useLayoutEffect } from "react";
 import { io } from "socket.io-client";
 
 const socket = io();
@@ -13,6 +13,215 @@ const DEFAULT_NUM_MESAS = 8;
 const SUPER_AUTH_KEY = "fll-super-password";
 const headAuthKey = (torneoId) => `fll-head-password:${torneoId}`;
 const lastMesaKey = (torneoId) => `fll-last-mesa:${torneoId}`;
+const timersKey = (torneoId) => `fll-timers:${torneoId}`;
+const SOUND_KEY = "fll-timer-sonido";
+
+// Textos cortos para las tarjetas del panel general (en el teléfono no cabe
+// la etiqueta larga).
+const LIGHTS_CORTO = { verde: "Listo", amarillo: "Ayuda", rojo: "No listo" };
+
+/* ------------------------------------------------------------------ *
+ * Timers del árbitro de mesa
+ *
+ * Son locales a cada teléfono: no pasan por el servidor. Se guarda la hora
+ * en que termina cada timer (no un contador), así el tiempo es exacto aunque
+ * el navegador frene el setInterval o se recargue la página.
+ * ------------------------------------------------------------------ */
+
+const TIMER_DEFS = [
+  { id: "t2", nombre: "2 minutos", duracion: 120_000, tono: 660 },
+  { id: "t1", nombre: "1 minuto", duracion: 60_000, tono: 990 },
+];
+
+// Si el timer terminó hace más de esto (pestaña en segundo plano, pantalla
+// bloqueada), no suena al volver: solo se muestra como terminado.
+const MAX_ATRASO_SONIDO_MS = 10_000;
+
+let audioCtx = null;
+
+// Los navegadores solo permiten sonar después de que la persona toca la
+// pantalla, así que esto se llama desde un toque.
+function activarAudio() {
+  try {
+    // Safari 17+: que el sonido suene aunque el iPhone esté en silencio.
+    if (navigator.audioSession) navigator.audioSession.type = "playback";
+  } catch (e) {
+    /* no soportado */
+  }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  if (!audioCtx) audioCtx = new AC();
+  if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+}
+
+function bip(freq, ms, desde = 0, volumen = 0.3) {
+  if (!audioCtx) return;
+  const t0 = audioCtx.currentTime + desde;
+  const t1 = t0 + ms / 1000;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = "square";
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(0.0001, t0);
+  gain.gain.exponentialRampToValueAtTime(volumen, t0 + 0.01);
+  gain.gain.setValueAtTime(volumen, Math.max(t0 + 0.01, t1 - 0.03));
+  gain.gain.exponentialRampToValueAtTime(0.0001, t1);
+  osc.connect(gain).connect(audioCtx.destination);
+  osc.start(t0);
+  osc.stop(t1 + 0.02);
+}
+
+// Cuenta regresiva 3-2-1: bip corto. Fin: dos bips y uno largo.
+const sonarCuenta = (tono) => bip(tono, 120);
+const sonarFin = (tono) => {
+  bip(tono, 300, 0);
+  bip(tono, 300, 0.42);
+  bip(tono * 1.26, 900, 0.84);
+};
+
+function formatoTiempo(ms) {
+  const seg = Math.ceil(Math.max(0, ms) / 1000);
+  return `${Math.floor(seg / 60)}:${String(seg % 60).padStart(2, "0")}`;
+}
+
+function cargarTimers(torneoId) {
+  let guardado = {};
+  try {
+    guardado = JSON.parse(localStorage.getItem(timersKey(torneoId))) || {};
+  } catch (e) {
+    guardado = {};
+  }
+  const out = {};
+  for (const d of TIMER_DEFS) {
+    const g = guardado[d.id];
+    if (g && g.status === "running" && typeof g.endsAt === "number") {
+      out[d.id] = {
+        status: "running",
+        endsAt: g.endsAt,
+        restante: Math.max(0, g.endsAt - Date.now()),
+      };
+    } else if (g && g.status === "paused" && typeof g.restante === "number") {
+      out[d.id] = { status: "paused", restante: g.restante };
+    } else if (g && g.status === "done") {
+      out[d.id] = { status: "done", restante: 0 };
+    } else {
+      out[d.id] = { status: "idle", restante: d.duracion };
+    }
+  }
+  return out;
+}
+
+function useTimers(torneoId, sonidoActivo) {
+  const [timers, setTimers] = useState(() => cargarTimers(torneoId));
+  const timersRef = useRef(timers);
+  timersRef.current = timers;
+  const sonidoRef = useRef(sonidoActivo);
+  sonidoRef.current = sonidoActivo;
+  // Último segundo en que sonó la cuenta regresiva, por timer.
+  const anunciado = useRef({});
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(timersKey(torneoId), JSON.stringify(timers));
+    } catch (e) {
+      /* sin almacenamiento: los timers funcionan igual */
+    }
+  }, [timers, torneoId]);
+
+  const hayCorriendo = Object.values(timers).some((t) => t.status === "running");
+
+  useEffect(() => {
+    if (!hayCorriendo) return undefined;
+    const tick = () => {
+      const now = Date.now();
+      const prev = timersRef.current;
+      const next = { ...prev };
+      let cambio = false;
+      for (const d of TIMER_DEFS) {
+        const t = prev[d.id];
+        if (t.status !== "running") continue;
+        const restante = Math.max(0, t.endsAt - now);
+        const atraso = now - t.endsAt;
+        if (restante === 0) {
+          next[d.id] = { status: "done", restante: 0 };
+          cambio = true;
+          if (atraso < MAX_ATRASO_SONIDO_MS) {
+            if (sonidoRef.current) sonarFin(d.tono);
+            if (navigator.vibrate) navigator.vibrate([300, 120, 300, 120, 600]);
+          }
+          continue;
+        }
+        const seg = Math.ceil(restante / 1000);
+        if (seg <= 3 && anunciado.current[d.id] !== seg) {
+          anunciado.current[d.id] = seg;
+          if (sonidoRef.current) sonarCuenta(d.tono);
+        }
+        if (restante !== t.restante) {
+          next[d.id] = { ...t, restante };
+          cambio = true;
+        }
+      }
+      if (cambio) setTimers(next);
+    };
+    tick();
+    const iv = setInterval(tick, 200);
+    return () => clearInterval(iv);
+  }, [hayCorriendo]);
+
+  const actualizar = (id, valor) => setTimers((prev) => ({ ...prev, [id]: valor }));
+
+  const iniciar = (id) => {
+    activarAudio();
+    const d = TIMER_DEFS.find((x) => x.id === id);
+    const t = timersRef.current[id];
+    const restante = t.status === "paused" ? t.restante : d.duracion;
+    anunciado.current[id] = null;
+    actualizar(id, { status: "running", endsAt: Date.now() + restante, restante });
+  };
+
+  const pausar = (id) => {
+    const t = timersRef.current[id];
+    if (t.status !== "running") return;
+    actualizar(id, { status: "paused", restante: Math.max(0, t.endsAt - Date.now()) });
+  };
+
+  const reiniciar = (id) => {
+    const d = TIMER_DEFS.find((x) => x.id === id);
+    actualizar(id, { status: "idle", restante: d.duracion });
+  };
+
+  return { timers, hayCorriendo, iniciar, pausar, reiniciar };
+}
+
+// Mantiene la pantalla encendida mientras `activo` sea true (si el navegador
+// lo permite). Se vuelve a pedir al regresar a la pestaña.
+function useWakeLock(activo) {
+  useEffect(() => {
+    if (!activo || !("wakeLock" in navigator)) return undefined;
+    let lock = null;
+    let cancelado = false;
+    const pedir = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const l = await navigator.wakeLock.request("screen");
+        if (cancelado) l.release().catch(() => {});
+        else lock = l;
+      } catch (e) {
+        /* sin permiso o batería baja: se ignora */
+      }
+    };
+    const onVis = () => {
+      if (document.visibilityState === "visible") pedir();
+    };
+    pedir();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      cancelado = true;
+      document.removeEventListener("visibilitychange", onVis);
+      if (lock) lock.release().catch(() => {});
+    };
+  }, [activo]);
+}
 
 /* ------------------------------------------------------------------ *
  * Ruteo mínimo con el historial del navegador.
@@ -122,6 +331,43 @@ function SettingsIcon({ className }) {
   );
 }
 
+function SonidoIcon({ activo, className }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className}>
+      <path
+        d="M4 9v6h4l5 4V5L8 9H4z"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+      {activo ? (
+        <path
+          d="M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+        />
+      ) : (
+        <path d="M17 9l5 6M22 9l-5 6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      )}
+    </svg>
+  );
+}
+
+function ReiniciarIcon({ className }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className}>
+      <path
+        d="M4 12a8 8 0 108-8 8.5 8.5 0 00-6 2.5L4 8.5M4 4v4.5h4.5"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function BrandMark() {
   return (
     <div className="brand-mark">
@@ -162,7 +408,11 @@ function timeAgo(ts) {
   if (secs < 3) return "recién";
   if (secs < 60) return `hace ${secs}s`;
   const mins = Math.floor(secs / 60);
-  return `hace ${mins}m ${secs % 60}s`;
+  if (mins < 60) return `hace ${mins}m ${secs % 60}s`;
+  const horas = Math.floor(mins / 60);
+  if (horas < 24) return `hace ${horas}h ${mins % 60}m`;
+  const dias = Math.floor(horas / 24);
+  return `hace ${dias} ${dias === 1 ? "día" : "días"}`;
 }
 
 /* ------------------------------------------------------------------ *
@@ -289,7 +539,7 @@ export default function App() {
   const connected = useConnected();
 
   return (
-    <div className="app">
+    <div className={`app ${route.name === "general" ? "app-fill" : ""}`}>
       {!connected && (
         <div className="offline-banner">
           Sin conexión al servidor — revisa tu conexión a internet
@@ -520,8 +770,75 @@ function ElegirMesa({ torneo }) {
   );
 }
 
+function TimerCard({ def, timer, onIniciar, onPausar, onReiniciar }) {
+  const { status, restante } = timer;
+  const urgente = status === "running" && restante <= 10_000;
+  const etiqueta =
+    status === "running"
+      ? "Pausar"
+      : status === "paused"
+      ? "Seguir"
+      : status === "done"
+      ? "Otra vez"
+      : "Iniciar";
+  const accion = status === "running" ? onPausar : onIniciar;
+
+  return (
+    <div
+      className={`timer-card timer-${status} ${urgente ? "timer-urgente" : ""}`}
+      data-timer={def.id}
+    >
+      <div className="timer-nombre">
+        {status === "done" ? "¡Tiempo!" : def.nombre}
+      </div>
+      <div className="timer-display" aria-live="off">
+        {formatoTiempo(restante)}
+      </div>
+      <div className="timer-actions">
+        <button className="timer-btn timer-btn-main" onClick={accion}>
+          {etiqueta}
+        </button>
+        <button
+          className="timer-btn timer-btn-reset"
+          onClick={onReiniciar}
+          disabled={status === "idle"}
+          aria-label={`Reiniciar timer de ${def.nombre}`}
+        >
+          <ReiniciarIcon />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function MesaView({ torneo, mesa }) {
   const [saving, setSaving] = useState(false);
+  const [sonido, setSonido] = useState(
+    () => localStorage.getItem(SOUND_KEY) !== "off"
+  );
+  const { timers, hayCorriendo, iniciar, pausar, reiniciar } = useTimers(
+    torneo.id,
+    sonido
+  );
+  useWakeLock(hayCorriendo);
+
+  // Si la página se recargó con un timer corriendo, el sonido queda listo
+  // apenas la persona toque cualquier parte de la pantalla.
+  useEffect(() => {
+    const desbloquear = () => activarAudio();
+    window.addEventListener("pointerdown", desbloquear, { once: true });
+    return () => window.removeEventListener("pointerdown", desbloquear);
+  }, []);
+
+  const toggleSonido = () => {
+    const nuevo = !sonido;
+    setSonido(nuevo);
+    localStorage.setItem(SOUND_KEY, nuevo ? "on" : "off");
+    if (nuevo) {
+      activarAudio();
+      bip(880, 90); // confirmación audible
+    }
+  };
 
   useEffect(() => {
     if (!mesa || mesa < 1 || mesa > torneo.numMesas) {
@@ -549,22 +866,40 @@ function MesaView({ torneo, mesa }) {
         title={`Mesa ${mesaLabel(mesa)}`}
         subtitle={torneo.nombre}
         onBack={() => navigate(`${urlTorneo(torneo.id)}/mesa`)}
+        right={
+          <button
+            className={`icon-btn sonido-btn ${sonido ? "" : "sonido-off"}`}
+            onClick={toggleSonido}
+            aria-label={sonido ? "Silenciar timers" : "Activar sonido de timers"}
+            title={sonido ? "Sonido activado" : "Sonido silenciado"}
+          >
+            <SonidoIcon activo={sonido} />
+          </button>
+        }
       />
-      <div className="page center" style={{ padding: 0, gap: 32 }}>
-        <button
-          className="change-mesa"
-          onClick={() => navigate(`${urlTorneo(torneo.id)}/mesa`)}
-        >
-          Cambiar de mesa
-        </button>
-
-        <div className={`big-light bg-${current} ring-${current}`}>
-          <Icon kind={current} />
+      <div className="mesa-body">
+        <div className="timers-row">
+          {TIMER_DEFS.map((d) => (
+            <TimerCard
+              key={d.id}
+              def={d}
+              timer={timers[d.id]}
+              onIniciar={() => iniciar(d.id)}
+              onPausar={() => pausar(d.id)}
+              onReiniciar={() => reiniciar(d.id)}
+            />
+          ))}
         </div>
-        <div className="status-text">
-          <div className={`status-label text-${current}`}>{conf.label}</div>
-          <div className="status-time">
-            {saving ? "Guardando…" : `Actualizado ${timeAgo(status?.updatedAt)}`}
+
+        <div className="mesa-estado">
+          <div className={`big-light bg-${current} ring-${current}`}>
+            <Icon kind={current} />
+          </div>
+          <div className="status-text">
+            <div className={`status-label text-${current}`}>{conf.label}</div>
+            <div className="status-time">
+              {saving ? "Guardando…" : `Actualizado ${timeAgo(status?.updatedAt)}`}
+            </div>
           </div>
         </div>
 
@@ -583,6 +918,13 @@ function MesaView({ torneo, mesa }) {
             );
           })}
         </div>
+
+        <button
+          className="change-mesa"
+          onClick={() => navigate(`${urlTorneo(torneo.id)}/mesa`)}
+        >
+          Cambiar de mesa
+        </button>
       </div>
     </div>
   );
@@ -635,9 +977,80 @@ function HeadGate({ torneo, onSubmit }) {
   );
 }
 
+// Elige cuántas columnas usar para que TODAS las mesas quepan en la pantalla
+// con tarjetas lo más grandes posible. Si no caben (muchas mesas en un
+// teléfono chico), deja un tamaño mínimo legible y permite hacer scroll.
+const GRID_GAP = 8;
+const TILE_MIN_W = 76;
+const TILE_MIN_H = 76;
+
+function calcularGrilla(n, W, H) {
+  let mejor = null;
+  for (let cols = 1; cols <= n; cols++) {
+    const filas = Math.ceil(n / cols);
+    const tw = (W - (cols - 1) * GRID_GAP) / cols;
+    const th = (H - (filas - 1) * GRID_GAP) / filas;
+    if (tw < TILE_MIN_W) break;
+    if (th < TILE_MIN_H) continue;
+    // Premia tarjetas "cuadradas" y grandes; evita más filas vacías de la cuenta.
+    const puntaje = Math.min(tw, th * 1.2) - (cols * filas - n) * 2;
+    if (!mejor || puntaje > mejor.puntaje) mejor = { cols, rowH: th, puntaje };
+  }
+  if (!mejor) {
+    const cols = Math.max(
+      1,
+      Math.min(n, Math.floor((W + GRID_GAP) / (TILE_MIN_W + GRID_GAP)))
+    );
+    return { cols, rowH: TILE_MIN_H + 14, scroll: true };
+  }
+  return { cols: mejor.cols, rowH: Math.floor(mejor.rowH), scroll: false };
+}
+
+function useGrillaAjustada(n) {
+  const ref = useRef(null);
+  const [grilla, setGrilla] = useState({ cols: 2, rowH: 120, scroll: false });
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const calcular = () => {
+      const W = el.clientWidth;
+      const H = el.clientHeight;
+      if (!W || !H) return;
+      const g = calcularGrilla(n, W, H);
+      setGrilla((prev) =>
+        prev.cols === g.cols && prev.rowH === g.rowH && prev.scroll === g.scroll
+          ? prev
+          : g
+      );
+    };
+    calcular();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", calcular);
+      return () => window.removeEventListener("resize", calcular);
+    }
+    const ro = new ResizeObserver(calcular);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [n]);
+
+  return [ref, grilla];
+}
+
 function HeadView({ torneo, onLogout }) {
   const [showSettings, setShowSettings] = useState(false);
   const [draftNum, setDraftNum] = useState(torneo.numMesas);
+  const [gridRef, grilla] = useGrillaAjustada(torneo.numMesas);
+  const [, setTick] = useState(0);
+
+  // El panel se mira de lejos durante todo el torneo: que no se apague.
+  useWakeLock(true);
+
+  // Refresca los "hace 12s" aunque no cambie ninguna luz.
+  useEffect(() => {
+    const iv = setInterval(() => setTick((t) => t + 1), 5000);
+    return () => clearInterval(iv);
+  }, []);
 
   useEffect(() => {
     setDraftNum(torneo.numMesas);
@@ -659,15 +1072,20 @@ function HeadView({ torneo, onLogout }) {
   // panel sea estable de mirar: lo que cambia es el color, no la posición.
   const needHelp = rows.filter((r) => r.light === "amarillo").length;
   const ready = rows.filter((r) => r.light === "verde").length;
+  const notReady = rows.length - needHelp - ready;
 
   return (
-    <div className="page">
+    <div className="page head-page">
       <TopBar
-        title="Panel del árbitro general"
+        title="Árbitro general"
         subtitle={torneo.nombre}
         onBack={() => navigate(urlTorneo(torneo.id))}
         right={
-          <button className="icon-btn" onClick={() => setShowSettings((s) => !s)}>
+          <button
+            className={`icon-btn ${showSettings ? "icon-btn-activo" : ""}`}
+            onClick={() => setShowSettings((s) => !s)}
+            aria-label="Ajustes del panel"
+          >
             <SettingsIcon className="" />
           </button>
         }
@@ -675,54 +1093,87 @@ function HeadView({ torneo, onLogout }) {
 
       {showSettings && (
         <div className="settings-panel">
-          <label>Cantidad de mesas (A - {mesaLabel(Number(draftNum) || 1)}):</label>
-          <input
-            type="number"
-            min={1}
-            max={30}
-            value={draftNum}
-            onChange={(e) => setDraftNum(e.target.value)}
-          />
-          <button className="btn-primary" onClick={saveNumMesas}>
-            Guardar
-          </button>
-          <button className="change-mesa" type="button" onClick={onLogout}>
-            Cerrar sesión
-          </button>
-          <button
-            className="btn-danger-outline"
-            onClick={() => {
-              if (confirm("¿Poner todas las mesas en rojo?")) {
-                socket.emit("resetAll", { torneoId: torneo.id });
-              }
-            }}
-          >
-            Reiniciar todas a rojo
-          </button>
+          <div className="settings-mesas">
+            <label htmlFor="num-mesas">
+              Cantidad de mesas (A - {mesaLabel(Number(draftNum) || 1)})
+            </label>
+            <div className="settings-mesas-input">
+              <input
+                id="num-mesas"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={30}
+                value={draftNum}
+                onChange={(e) => setDraftNum(e.target.value)}
+              />
+              <button className="btn-primary" onClick={saveNumMesas}>
+                Guardar
+              </button>
+            </div>
+          </div>
+          <div className="settings-acciones">
+            <button
+              className="btn-danger-outline"
+              onClick={() => {
+                if (confirm("¿Poner todas las mesas en rojo?")) {
+                  socket.emit("resetAll", { torneoId: torneo.id });
+                }
+              }}
+            >
+              Reiniciar todas a rojo
+            </button>
+            <button className="change-mesa" type="button" onClick={onLogout}>
+              Cerrar sesión
+            </button>
+          </div>
         </div>
       )}
 
       <div className="summary-row">
-        <span className="pill amarillo">{needHelp} necesitan ayuda</span>
-        <span className="pill verde">{ready} listas</span>
+        <span className={`pill amarillo ${needHelp > 0 ? "pill-alerta" : ""}`}>
+          <b>{needHelp}</b> ayuda
+        </span>
+        <span className="pill verde">
+          <b>{ready}</b> {ready === 1 ? "lista" : "listas"}
+        </span>
+        <span className="pill rojo">
+          <b>{notReady}</b> no {notReady === 1 ? "lista" : "listas"}
+        </span>
       </div>
 
-      <div className="tables-grid">
-        {rows.map((r) => (
-          <div key={r.mesa} className={`table-card ${r.light}`}>
-            <div className="table-card-label">Mesa</div>
-            <div className="table-card-num">{mesaLabel(r.mesa)}</div>
-            <div className={`table-card-icon bg-${r.light}`}>
-              <Icon kind={r.light} />
+      <div
+        ref={gridRef}
+        className={`tables-area ${grilla.scroll ? "tables-area-scroll" : ""}`}
+      >
+        <div
+          className="tables-grid"
+          style={{
+            gridTemplateColumns: `repeat(${grilla.cols}, minmax(0, 1fr))`,
+            gridAutoRows: `${grilla.rowH}px`,
+          }}
+        >
+          {rows.map((r) => (
+            <div
+              key={r.mesa}
+              className={`table-card ${r.light}`}
+              data-mesa={mesaLabel(r.mesa)}
+            >
+              <div className="table-card-label">Mesa</div>
+              <div className="table-card-num">{mesaLabel(r.mesa)}</div>
+              <div className={`table-card-icon bg-${r.light}`}>
+                <Icon kind={r.light} />
+              </div>
+              <div className={`table-card-status text-${r.light}`}>
+                <span className="status-largo">{LIGHTS[r.light].label}</span>
+                <span className="status-corto">{LIGHTS_CORTO[r.light]}</span>
+              </div>
+              <div className="table-card-time">
+                {r.registered ? timeAgo(r.updatedAt) : "sin registrar"}
+              </div>
             </div>
-            <div className={`table-card-status text-${r.light}`}>
-              {LIGHTS[r.light].label}
-            </div>
-            <div className="table-card-time">
-              {r.registered ? timeAgo(r.updatedAt) : "sin registrar"}
-            </div>
-          </div>
-        ))}
+          ))}
+        </div>
       </div>
     </div>
   );

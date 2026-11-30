@@ -471,30 +471,71 @@ button {
   border-color: var(--green-300);
 }
 
+.pill b {
+  font-weight: 800;
+}
+.pill.rojo {
+  background: var(--red-50);
+  color: var(--red-700);
+  border-color: var(--red-200);
+}
+.pill.pill-alerta {
+  background: var(--yellow-400);
+  color: #3d2c00;
+  border-color: var(--yellow-400);
+}
+
+/* --- Panel del árbitro general: ocupa exactamente la pantalla --- */
+.app-fill {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+.head-page {
+  min-height: 0;
+  padding-bottom: 12px;
+}
+.head-page .summary-row {
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.icon-btn-activo {
+  border-color: var(--brand-blue);
+  color: var(--brand-blue);
+}
+
+/* El área de mesas toma todo el alto que queda; la grilla se calcula en JS
+   para que todas las mesas quepan sin scroll. */
+.tables-area {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.tables-area-scroll {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
 .tables-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 12px;
-}
-@media (min-width: 640px) {
-  .tables-grid {
-    grid-template-columns: repeat(3, 1fr);
-  }
-}
-@media (min-width: 900px) {
-  .tables-grid {
-    grid-template-columns: repeat(4, 1fr);
-  }
+  gap: 8px;
 }
 
 .table-card {
+  /* Mismo diseño de siempre; el contenido escala con el tamaño de la
+     tarjeta (container queries) para que todas las mesas quepan. */
+  container-type: size;
   border-radius: 12px;
-  padding: 16px;
+  padding: 6px;
   border: 2px solid;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  gap: 4px;
+  overflow: hidden;
+  min-width: 0;
 }
 .table-card.verde {
   border-color: var(--green-500);
@@ -517,45 +558,86 @@ button {
     box-shadow: 0 0 0 0 rgba(250, 204, 21, 0.6);
   }
   50% {
-    box-shadow: 0 0 0 9px rgba(250, 204, 21, 0);
+    box-shadow: 0 0 0 7px rgba(250, 204, 21, 0);
   }
 }
 .table-card-label {
   font-size: 13px;
+  font-size: clamp(10px, 7.5cqmin, 18px);
   color: var(--slate-500);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   font-weight: 600;
+  line-height: 1;
 }
 .table-card-num {
   font-family: "Barlow Condensed", sans-serif;
-  font-size: 28px;
   font-weight: 800;
   font-style: italic;
+  line-height: 1;
+  font-size: 28px;
+  font-size: clamp(20px, 17cqmin, 64px);
 }
 .table-card-icon {
   width: 40px;
   height: 40px;
+  width: clamp(22px, 21cqmin, 72px);
+  height: clamp(22px, 21cqmin, 72px);
   border-radius: 999px;
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 .table-card-icon svg {
-  width: 20px;
-  height: 20px;
+  width: 50%;
+  height: 50%;
 }
 .table-card-status {
   font-family: "Barlow Condensed", sans-serif;
   font-size: 13px;
+  font-size: clamp(11px, 9cqmin, 22px);
   font-weight: 700;
   font-style: italic;
   text-transform: uppercase;
   letter-spacing: 0.01em;
+  line-height: 1.1;
+  text-align: center;
+  white-space: nowrap;
+}
+.status-corto {
+  display: none;
 }
 .table-card-time {
   font-size: 11px;
+  font-size: clamp(10px, 7cqmin, 15px);
   color: var(--slate-400);
+  white-space: nowrap;
+  line-height: 1;
+}
+/* Tarjetas chicas: se van escondiendo los detalles, nunca la letra ni el color. */
+@container (max-width: 150px) {
+  .status-largo {
+    display: none;
+  }
+  .status-corto {
+    display: inline;
+  }
+}
+@container (max-height: 140px) {
+  .table-card-label {
+    display: none;
+  }
+}
+@container (max-height: 112px) {
+  .table-card-time {
+    display: none;
+  }
+}
+@container (max-height: 88px) {
+  .table-card-status {
+    display: none;
+  }
 }
 
 /* Password gate del árbitro general */
@@ -774,4 +856,220 @@ button {
   color: var(--slate-400);
   text-align: center;
   letter-spacing: 0.02em;
+}
+
+/* --- Ajustes del panel general --- */
+.settings-panel {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+  margin-bottom: 12px;
+}
+.settings-mesas {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.settings-mesas-input {
+  display: flex;
+  gap: 8px;
+}
+.settings-panel .settings-mesas-input input {
+  width: 90px;
+  font-size: 16px; /* 16px evita el zoom automático de iOS al enfocar */
+  padding: 8px 10px;
+}
+.settings-acciones {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.settings-acciones .btn-danger-outline {
+  margin-left: 0;
+}
+
+/* --- Vista de mesa: timers + semáforo --- */
+.mesa-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  width: 100%;
+  max-width: 420px;
+  margin: 0 auto;
+}
+.mesa-estado {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+.sonido-btn svg {
+  width: 20px;
+  height: 20px;
+}
+.sonido-btn {
+  color: var(--brand-blue);
+}
+.sonido-btn.sonido-off {
+  color: var(--slate-400);
+}
+
+.timers-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  width: 100%;
+}
+.timer-card {
+  background: white;
+  border: 2px solid var(--slate-200);
+  border-radius: 14px;
+  padding: 10px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.timer-nombre {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--slate-500);
+}
+.timer-display {
+  font-family: "Barlow Condensed", sans-serif;
+  font-weight: 800;
+  font-size: 44px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--brand-black);
+}
+.timer-actions {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+  margin-top: 4px;
+}
+.timer-btn {
+  border: none;
+  border-radius: 10px;
+  font-family: "Barlow Condensed", sans-serif;
+  font-weight: 700;
+  font-style: italic;
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
+  font-size: 16px;
+  min-height: 42px;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+.timer-btn-main {
+  flex: 1;
+  background: var(--brand-blue);
+  color: white;
+}
+.timer-btn-main:active {
+  background: var(--brand-blue-dark);
+}
+.timer-btn-reset {
+  width: 42px;
+  flex-shrink: 0;
+  background: var(--slate-100);
+  color: var(--slate-600);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.timer-btn-reset svg {
+  width: 20px;
+  height: 20px;
+}
+.timer-btn-reset:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.timer-running {
+  border-color: var(--brand-blue);
+}
+.timer-running .timer-btn-main {
+  background: var(--slate-700);
+}
+.timer-paused .timer-display {
+  color: var(--slate-500);
+}
+.timer-urgente {
+  border-color: var(--yellow-400);
+  background: var(--yellow-50);
+}
+.timer-urgente .timer-display {
+  color: var(--yellow-700);
+}
+.timer-done {
+  border-color: var(--brand-red);
+  background: var(--red-50);
+  animation: timer-fin 0.9s ease-in-out infinite;
+}
+.timer-done .timer-nombre,
+.timer-done .timer-display {
+  color: var(--brand-red);
+}
+@keyframes timer-fin {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(237, 27, 46, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(237, 27, 46, 0);
+  }
+}
+
+/* --- Teléfonos --- */
+@media (max-width: 520px) {
+  .page {
+    padding: 16px 14px;
+  }
+}
+/* Pantallas bajas: se achica el semáforo para que quepa todo sin scroll. */
+@media (max-height: 760px) {
+  .mesa-body {
+    gap: 12px;
+  }
+  .big-light {
+    width: 112px;
+    height: 112px;
+  }
+  .big-light svg {
+    width: 48px;
+    height: 48px;
+  }
+  .light-btn {
+    padding: 11px 16px;
+  }
+  .light-buttons {
+    gap: 8px;
+  }
+  .mesa-estado {
+    gap: 10px;
+  }
+}
+@media (max-height: 640px) {
+  .big-light {
+    width: 84px;
+    height: 84px;
+  }
+  .big-light svg {
+    width: 36px;
+    height: 36px;
+  }
+  .timer-display {
+    font-size: 36px;
+  }
 }
